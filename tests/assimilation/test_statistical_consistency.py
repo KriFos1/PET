@@ -80,6 +80,8 @@ DEVIATIONS = {
     "presumably its regularised estimators",
     ("lowrankgn", "laplace"): "Exact for the prior it fits to the ensemble (test_lowrank_gn), but that fit, "
     "graphite-maps' as for EnIF, is regularised: 0.5 sd off the mean in 10D at 100 members",
+    ("lbfgs", "laplace"): "The prior fit of lowrankgn, with its miss in 10D; and the samples hold the curvature "
+    "of the directions the iterations went in only (test_lbfgs_laplace)",
 }
 
 #: Deviations about the size of the tolerance: non-strict, so a change in the noise does not fail them.

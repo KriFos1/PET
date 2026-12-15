@@ -19,8 +19,8 @@ Flags accept `true`/`false`, `yes`/`no` and the Python booleans. A key marked
 
 | Key | Meaning | Default |
 | --- | --- | --- |
-| `scheme` | Algorithm: `esmda`, `es`, `enkf`, `lmenrml`, `gnenrml`, `lowrankgn`, `svgd`. `pipt.available_schemes()` lists every `(scheme, analysis)` pair. | required |
-| `analysis` | Analysis flavour the scheme runs: `approx`, `full`, `subspace` (ensemble Kalman schemes); `subspace2` (ES-MDA, LM-EnRML, GN-EnRML); `margis` (GN-EnRML); `enif` (ES-MDA, see the `[dataassim.enif]` block below); `laplace` (`lowrankgn` only); `adjoint` (`svgd` only). `subspace2` solves for the ensemble transform directly and uses the analytic data covariance, so it reads neither `energy` nor `iteration.energy`. | `approx` |
+| `scheme` | Algorithm: `esmda`, `es`, `enkf`, `lmenrml`, `gnenrml`, `lowrankgn`, `lbfgs`, `svgd`. `pipt.available_schemes()` lists every `(scheme, analysis)` pair. | required |
+| `analysis` | Analysis flavour the scheme runs: `approx`, `full`, `subspace` (ensemble Kalman schemes); `subspace2` (ES-MDA, LM-EnRML, GN-EnRML); `margis` (GN-EnRML); `enif` (ES-MDA, see the `[dataassim.enif]` block below); `laplace` (`lowrankgn` and `lbfgs`); `adjoint` (`svgd` only). `subspace2` solves for the ensemble transform directly and uses the analytic data covariance, so it reads neither `energy` nor `iteration.energy`. | `approx` |
 | `energy` | Truncation energy of the SVD in ES-MDA, ES and EnKF; a fraction, or a percentage when greater than 1. The iterative schemes read `iteration.energy`. | `0.98` |
 | `emp_cov` | The variance file holds an ensemble of observation errors; the analyses use that empirical covariance. Flag. | off |
 
@@ -51,6 +51,10 @@ Flags accept `true`/`false`, `yes`/`no` and the Python booleans. A key marked
 | `lambda_factor` | LM-EnRML: factor the damping is divided (accepted step) or multiplied (rejected step) by. | `5` |
 | `gamma` | GN-EnRML: step length. `auto` starts at `0.1`. | `0.2` |
 | `gamma_max`, `gamma_factor` | GN-EnRML: bound and update factor for the step length. | `1.0`, `2.0` |
+
+`lbfgs` (with `analysis = "laplace"`) reads `max_iter`, `data_misfit_tol`, `max_inner_iter` (attempts of one
+line search), `memory` (pairs kept, default 10) and `armijo` (required share of the predicted decrease,
+default 1e-4). Its prior is configured as for `lowrankgn`, below.
 
 `lowrankgn` reads the same block: `max_iter`, `data_misfit_tol` (on the data misfit of its one point), `energy` (of
 the data basis), `max_rank` (an upper bound on the size of that basis; default none), `full_jacobian` (no basis: the sensitivity of every datum, one backward sweep each; default false), `max_inner_iter`, and `lambda`, `lambda_min`, `lambda_factor` with the defaults
