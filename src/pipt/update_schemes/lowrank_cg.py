@@ -5,8 +5,8 @@ import numpy as np
 import pipt.misc_tools.extract_tools as extract
 from pipt.ensembles.adjoint_weights import stack_vjps
 from pipt.update_schemes.core import StepReport
-from pipt.update_schemes.laplace_prior import apply_cov, apply_precision, prior_cost
-from pipt.update_schemes.lowrank_gn import LowRankGN
+from pipt.update_schemes.laplace_prior import apply_cov, apply_precision, apply_root, prior_cost
+from pipt.update_schemes.lowrank_gn import LowRankGN, data_basis
 
 __all__ = ["LowRankCG"]
 
@@ -89,8 +89,16 @@ class LowRankCG(LowRankGN):
     Bertsekas 1982): the CG solve and the gradient's norm are those of the
     other states, and a trial is clipped to the limits.
 
-    The samples are ``lowrankgn``'s, drawn about the final centre from its
-    rows of the Jacobian (``energy``, ``max_rank``, ``full_jacobian``).
+    The samples are drawn as ``lowrankgn``'s, about the final centre from rows
+    of the Jacobian, but along a data basis found at that centre: the tangent
+    responses to ``max_rank`` prior draws (default ``ne - 1``), truncated at
+    ``energy``, rather than the anomalies of the prior members' predictions.
+    That is a randomized SVD of the prior-preconditioned Jacobian (Halko,
+    Martinsson and Tropp 2011), at a forward and a backward sweep per
+    direction; with as many draws as data it is the Gauss-Newton Laplace
+    approximation itself. Only the prior mean of the ensemble is then needed,
+    so ``ne = 1`` will do, with ``max_rank`` set. ``full_jacobian`` takes
+    every datum's row instead.
 
     Parameters
     ----------
@@ -145,6 +153,8 @@ class LowRankCG(LowRankGN):
         unsupported = [key for key in UNSUPPORTED_ITERATION if key in options]
         if unsupported:
             raise NotImplementedError(f"lowrankcg takes a line search, not the damping option(s) {unsupported}.")
+        if not (self.full_jacobian or self.max_rank or self.ne > 1):
+            raise ValueError("lowrankcg with ne = 1 needs max_rank: the number of directions of its samples.")
         self.gradient_tol = options.get("gradient_tol", 1e-6)
         self.cg_coarse_tol = options.get("cg_coarse_tol", 0.5)
         self.cg_max_iter = options.get("cg_max_iter", 100)
@@ -167,6 +177,21 @@ class LowRankCG(LowRankGN):
         if not np.isfinite(gradient).all():
             raise ValueError(f"Nonfinite gradient at MAP iteration {self.iteration}.")
         return gradient
+
+    def _data_basis(self, sd):
+        """The data directions of the Hessian at the centre, for the samples: a randomized range finder.
+
+        ``max_rank`` (default ``ne - 1``) prior draws go through the tangent model, at one forward sweep each,
+        and the leading left singular vectors of the whitened responses, truncated at ``energy``, are the
+        basis. The responses are those of the linearization at the centre, so the basis holds the directions
+        the data inform there; with as many draws as data it holds them all.
+        """
+        count = self.max_rank or self.ne - 1
+        draws = apply_root(self.prior_blocks, self.ensemble.rng.randn(self.mu.size, count))
+        directions = {name: draws[start:stop].T for name, (start, stop) in self.idX.items()}
+        centre = self.state_layout.member_dicts(self.centre)[0]
+        responses = self.data_layout.matrix(self.sim.run_jvp(centre, directions), count) / sd[:, None]
+        return data_basis(responses, self.trunc_energy, self.max_rank)
 
     def _hessian_action(self, centre, v):
         """The Gauss-Newton Hessian of the objective applied to ``v``: a forward sweep, then a backward one."""

@@ -52,7 +52,7 @@ def problem():
     return G, R, d, m, C
 
 
-def build(sim=Linear, limits=None, **iteration):
+def build(sim=Linear, limits=None, ne=NE, laplace=None, **iteration):
     G, R, d, m, _ = problem()
     index = pd.Index(range(ND), name="index")
     PETDataFrame(pd.DataFrame({"value": d}, index=index)).to_pickle("data.pkl")
@@ -65,11 +65,13 @@ def build(sim=Linear, limits=None, **iteration):
         "data": "data.pkl", "datavar": "var.pkl", "nosave": True,
         "iteration": {"max_iter": 30, "energy": 1.0, "data_misfit_tol": 0.0, **iteration},
     }
+    if laplace is not None:
+        keys_da["laplace"] = laplace
     prior = {"vario": "exp", "mean": "mean.npz", "var": 2.0, "range": 3.0, "aniso": 1.0, "angle": 0.0,
              "grid": [NX, 1, 1]}
     if limits is not None:
         prior["limits"] = limits
-    keys_en = {"ne": NE, "state": ["x"], "seed": 1, "disable_tqdm": True, "save_prior": False, "prior_x": prior}
+    keys_en = {"ne": ne, "state": ["x"], "seed": 1, "disable_tqdm": True, "save_prior": False, "prior_x": prior}
     return LowRankCG(keys_da, keys_en, sim(G))
 
 
@@ -172,13 +174,38 @@ def test_inexact_steps_reach_it_too_and_take_fewer_sweeps_each():
 
 
 def test_the_iterations_ask_for_products_and_never_for_a_row_of_the_jacobian():
-    scheme = build(cg_coarse_tol=1e-12, max_iter=1)
+    scheme = build(cg_coarse_tol=1e-12, max_iter=1, max_rank=ND)
     scheme.run_assimilation()
     sim = scheme.sim
     *iterating, sampling = sim.sums
-    # A gradient, then a backward sweep for each forward one; only the samples take the rows
-    assert set(iterating) == {1} and len(iterating) == 1 + sim.sweeps == 1 + scheme.cg_iterations
-    assert sampling > 1
+    # A gradient, then a backward sweep for each forward one; only the samples take the rows,
+    # along the responses of as many forward sweeps
+    assert set(iterating) == {1} and len(iterating) == 1 + scheme.cg_iterations
+    assert sampling == 1 + ND and sim.sweeps == scheme.cg_iterations + ND
+
+
+def test_one_prior_member_will_do_for_samples_of_the_posterior():
+    # The basis of the samples comes from the tangent model at the mode, not from the prior members
+    scheme = build(ne=1, laplace={"posterior_samples": NE}, cg_coarse_tol=1e-12, max_rank=ND + 3)
+    result = scheme.run_assimilation()
+    mean, cov = posterior()
+    sd = np.sqrt(np.diag(cov))
+    samples = np.asarray(result.x)
+    assert result.success and samples.shape == (NX, NE)
+    assert np.abs((samples.mean(axis=1) - mean) / sd).max() < 4 / np.sqrt(NE)
+    np.testing.assert_allclose(samples.var(axis=1, ddof=1) / sd**2, 1.0, atol=4 * np.sqrt(2 / NE))
+
+
+def test_fewer_directions_than_the_data_inform_hold_the_leading_part_of_the_curvature():
+    G, R, *_ = problem()
+    scheme = build(ne=1, laplace={"posterior_samples": 1}, cg_coarse_tol=1e-12, max_rank=2)
+    scheme.run_assimilation()
+    _, A, W, gram = scheme._linearization
+    # The curvature is that of two directions, the two that matter most
+    assert len(gram) == 2
+    full = np.linalg.eigvalsh(G.T @ (G / R[:, None]))[::-1]
+    held = np.linalg.eigvalsh(A.T @ A)[::-1]
+    assert np.all(held[:2] <= full[:2] * (1 + 1e-9)) and held[0] > 0.5 * full[0]
 
 
 def test_a_step_that_overshoots_is_halved_until_the_objective_falls(monkeypatch):
@@ -233,3 +260,5 @@ def test_what_it_cannot_honour_is_refused():
         build(sim=Adjoint)
     with pytest.raises(NotImplementedError, match="lambda"):
         build(**{"lambda": 10.0})
+    with pytest.raises(ValueError, match="max_rank"):
+        build(ne=1)
