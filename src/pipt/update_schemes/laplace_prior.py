@@ -100,6 +100,11 @@ def apply_cov(blocks, rhs):
     return out
 
 
+def apply_precision(blocks, dx):
+    """Apply the prior precision to one vector."""
+    return np.concatenate([block.precision_product(dx[block.rows]) for block in blocks])
+
+
 def prior_cost(blocks, dx):
     total = 0.0
     for block in blocks:

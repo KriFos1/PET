@@ -5,7 +5,8 @@ import numpy as np
 import pipt.misc_tools.extract_tools as extract
 from pipt.ensembles.adjoint_weights import stack_vjps
 from pipt.update_schemes.core import AssimilationScheme, StepReport, restart_options
-from pipt.update_schemes.laplace_prior import PriorBlock, apply_cov, apply_root, build_prior, prior_cost
+from pipt.update_schemes.laplace_prior import (PriorBlock, apply_cov, apply_precision, apply_root, build_prior,
+                                               prior_cost)
 
 __all__ = ["LowRankGN"]
 
@@ -189,6 +190,37 @@ class LowRankGN(AssimilationScheme):
         success = self.ensemble.calc_prediction(x[:, None], member_count=1)
         return self.ensemble._predicted_data() if success else None
 
+    def _objective(self, x, misfit):
+        return prior_cost(self.prior_blocks, x - self.mu) + 0.5 * misfit
+
+    def _try(self, x):
+        """Simulate the trial centre ``x``: its forecast, data misfit and objective (infinite if it failed)."""
+        forecast = self._simulate(x) if np.isfinite(x).all() else None
+        misfit = np.inf if forecast is None else self._misfit(forecast.matrix[:, 0])
+        return forecast, misfit, self._objective(x, misfit) if np.isfinite(misfit) else np.inf
+
+    def _accept(self, x, forecast, misfit, trial_misfit) -> StepReport:
+        """Move the centre to the trial ``x``, and test the change of the data misfit for convergence."""
+        self.centre = x
+        self.centre_pred = forecast.matrix[:, 0]
+        self.ensemble.pred_data = forecast
+        self._linearization = None
+        if misfit > 0 and abs(1 - trial_misfit / misfit) < self.data_misfit_tol:
+            self._converged = True
+            self.conv_msg = f"Data misfit change satisfies |1 - d/d_prev| < {self.data_misfit_tol}"
+        return StepReport(accepted=True, state=x[:, None], misfit=self.score(forecast))
+
+    def _give_up(self, valid_trial, centre_output) -> StepReport:
+        """Stop the run where no trial of an iteration was accepted."""
+        self.why_stop["inner_stop"] = True
+        self.conv_msg = (f"No step lowered the objective in {self.max_inner_iter} attempts" if valid_trial
+                         else f"All {self.max_inner_iter} trial forecasts failed or were nonfinite")
+        self.why_stop["all_trials_failed"] = not valid_trial
+        if not valid_trial:
+            self.ensemble.member_outputs = [[centre_output]]
+            self.ensemble.pred_data = self.ensemble._predicted_data()
+        return StepReport(accepted=False, state=self.enX, misfit=self.ensemble_misfit)
+
     def _linearize(self):
         """Cache the covariance-weighted full gradient and data-space curvature for all damping trials."""
         sd = np.sqrt(self.obs_variance)
@@ -244,7 +276,7 @@ class LowRankGN(AssimilationScheme):
             self._linearization = self._linearize()
         v, A, W, gram = self._linearization
         misfit = self._misfit(self.centre_pred)
-        objective = prior_cost(self.prior_blocks, self.centre - self.mu) + 0.5 * misfit
+        objective = self._objective(self.centre, misfit)
         self.rank = len(gram)
         self.prev_data_misfit_mean = self.data_misfit_mean
 
@@ -257,40 +289,22 @@ class LowRankGN(AssimilationScheme):
                 x = self._bounded(x)
             if np.array_equal(x, self.centre):
                 # A blocked GN direction alone is not stationarity for a correlated prior.
-                grad = np.concatenate([b.precision_product(v[b.rows]) for b in self.prior_blocks])
+                grad = apply_precision(self.prior_blocks, v)
                 if np.array_equal(self._bounded(self.centre - grad), self.centre):
                     self._converged = True
                     self.conv_msg = "Stationary at the feasible centre"
                     break
                 x = self._bounded(self.centre - grad / (1 + self.lam))
-            forecast = self._simulate(x) if np.isfinite(x).all() else None
-            trial_misfit = np.inf if forecast is None else self._misfit(forecast.matrix[:, 0])
-            trial_objective = np.inf
-            if np.isfinite(trial_misfit):
-                valid_trial = True
-                trial_objective = prior_cost(self.prior_blocks, x - self.mu) + 0.5 * trial_misfit
-
+            forecast, trial_misfit, trial_objective = self._try(x)
+            valid_trial |= bool(np.isfinite(trial_misfit))
             if trial_objective < objective:
-                self.centre = x
-                self.centre_pred = forecast.matrix[:, 0]
                 # The basis follows the centre: its prediction takes the place of a random one
-                self.basis_pred[:, self.ensemble.rng.choice(self.basis_pred.shape[1])] = self.centre_pred
-                self.ensemble.pred_data = forecast
-                self._linearization = None
+                self.basis_pred[:, self.ensemble.rng.choice(self.basis_pred.shape[1])] = forecast.matrix[:, 0]
                 self.lam = max(self.lam / self.lam_factor, self.lam_min)
-                if misfit > 0 and abs(1 - trial_misfit / misfit) < self.data_misfit_tol:
-                    self._converged = True
-                    self.conv_msg = f"Data misfit change satisfies |1 - d/d_prev| < {self.data_misfit_tol}"
-                return StepReport(accepted=True, state=x[:, None], misfit=self.score(forecast))
+                return self._accept(x, forecast, misfit, trial_misfit)
             self.lam = max(self.lam * self.lam_factor, self.lam_min)
         else:
-            self.why_stop["inner_stop"] = True
-            self.conv_msg = (f"No step lowered the objective in {self.max_inner_iter} attempts" if valid_trial
-                             else f"All {self.max_inner_iter} trial forecasts failed or were nonfinite")
-            self.why_stop["all_trials_failed"] = not valid_trial
-            if not valid_trial:
-                self.ensemble.member_outputs = [[centre_output]]
-                self.ensemble.pred_data = self.ensemble._predicted_data()
+            return self._give_up(valid_trial, centre_output)
         return StepReport(accepted=False, state=self.enX, misfit=self.ensemble_misfit)
 
     def check_convergence(self) -> bool:
@@ -298,6 +312,11 @@ class LowRankGN(AssimilationScheme):
 
     def log_columns(self, prior_run: bool = False) -> dict:
         return {"λ": "" if prior_run else self.lam_used, "rank": "" if prior_run else self.rank}
+
+    def _posterior_perturbations(self, draws):
+        """Turn centred prior ``draws`` into draws of the Laplace approximation about the centre."""
+        _, A, W, gram = self._linearization
+        return laplace_perturbations(A, W, gram, draws, self.ensemble.rng.randn(len(gram), draws.shape[1]))
 
     def after_loop(self, converged: bool) -> None:
         """Replace the centre by the requested posterior draws, and forecast them."""
@@ -308,12 +327,9 @@ class LowRankGN(AssimilationScheme):
             return
         if self._linearization is None:
             self._linearization = self._linearize()
-        _, A, W, gram = self._linearization
-        rng = self.ensemble.rng
         count = self.posterior_samples
-        draws = apply_root(self.prior_blocks, rng.randn(self.mu.size, count))
-        samples = self._bounded(self.centre[:, None] + laplace_perturbations(
-            A, W, gram, draws, rng.randn(len(gram), count)))
+        draws = apply_root(self.prior_blocks, self.ensemble.rng.randn(self.mu.size, count))
+        samples = self._bounded(self.centre[:, None] + self._posterior_perturbations(draws))
         self.ensemble.forecast(samples, member_count=count)
         self.ensemble.enX = self.after_forecast(samples)
         super().after_loop(converged)
