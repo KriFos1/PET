@@ -189,6 +189,11 @@ class LowRankGN(AssimilationScheme):
         success = self.ensemble.calc_prediction(x[:, None], member_count=1)
         return self.ensemble._predicted_data() if success else None
 
+    def _data_basis(self, sd):
+        """Orthonormal directions of the whitened data, along which the Jacobian rows are taken."""
+        anomalies = (self.basis_pred - self.basis_pred.mean(axis=1, keepdims=True)) / sd[:, None]
+        return data_basis(anomalies, self.trunc_energy, self.max_rank)
+
     def _linearize(self):
         """Cache the covariance-weighted full gradient and data-space curvature for all damping trials."""
         sd = np.sqrt(self.obs_variance)
@@ -197,10 +202,8 @@ class LowRankGN(AssimilationScheme):
             # One product per datum: the whole Jacobian, of which the gradient is a combination
             weights = np.diag(1 / sd)
         else:
-            anomalies = (self.basis_pred - self.basis_pred.mean(axis=1, keepdims=True)) / sd[:, None]
-            basis = data_basis(anomalies, self.trunc_energy, self.max_rank)
             # One product for the gradient of the data misfit, then one per direction of the basis
-            weights = np.column_stack([residual, basis]) / sd[:, None]
+            weights = np.column_stack([residual, self._data_basis(sd)]) / sd[:, None]
         centre = self.state_layout.member_dicts(self.centre)[0]
         products = self.sim.run_vjp(centre, self.data_layout.to_frame(weights))
         rows = stack_vjps(products, self.idX, weights.shape[1])
