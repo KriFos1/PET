@@ -68,7 +68,11 @@ Jacobian while iterating. Conjugate gradients, preconditioned by the prior covar
 Gauss–Newton system from Hessian actions, each one forward (tangent) sweep followed by one backward
 sweep, so it needs a simulator with `run_jvp` as well as `run_vjp`. It reads `max_iter`,
 `data_misfit_tol`, `max_inner_iter` and, for its final samples, `energy`, `max_rank` and
-`full_jacobian`, as `lowrankgn` does, and refuses `lambda`, `lambda_min` and `lambda_factor`: a
+`full_jacobian`, as `lowrankgn` does, but takes the data basis of the samples at the final centre:
+the tangent responses to `max_rank` prior draws (default `ensemble.ne - 1`), one forward sweep each,
+truncated at `energy`. This is a randomized SVD of the prior-preconditioned Jacobian; with as many draws
+as data it gives the Gauss–Newton Laplace approximation exactly. The prior members are then not needed,
+and `ne = 1` with `max_rank` set will do. It refuses `lambda`, `lambda_min` and `lambda_factor`: a
 rejected step is halved, up to `max_inner_iter` times, until the objective has fallen by `c_armijo`
 (default `1e-4`) of what the gradient promises. Its own keys:
 

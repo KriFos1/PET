@@ -73,8 +73,11 @@ named state variable. The existing full-Jacobian forecast format is unchanged.
 
 `LowRankCG` (`lowrankcg`) is `LowRankGN` with the step from inexact Newton-CG,
 after hIPPYlib's `ReducedSpaceNewtonCG`. It subclasses it and overrides only
-`update_step`: the objective, the prior blocks, the bookkeeping of a trial and
-the final Laplace samples are inherited. An iteration takes the gradient (one
+`update_step`, and `_data_basis`, the data directions of the final Laplace
+samples: the tangent responses to prior draws at the final centre, where
+`LowRankGN` takes the anomalies of the prior members' predictions. The
+objective, the prior blocks, the bookkeeping of a trial and the sampling
+itself are inherited. An iteration takes the gradient (one
 `run_vjp` sum), then solves the Gauss–Newton system by conjugate gradients
 preconditioned with the prior covariance. A Hessian action is `run_jvp` on the
 direction, the result weighted by the inverse data variance and handed to
